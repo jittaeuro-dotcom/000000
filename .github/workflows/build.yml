@@ -1,0 +1,209 @@
+name: NxNative-NoBC - IPA & ROM Builder (A16 & Older)
+
+on:
+  workflow_dispatch:
+    inputs:
+      game_url:
+        description: 'Google Drive or Hugging Face link for base game (.nsp / .xci / .zip)'
+        required: true
+      update_url:
+        description: 'Optional Google Drive or Hugging Face link for Update (.nsp / .zip)'
+        required: false
+        default: ''
+      dlc_url:
+        description: 'Optional Google Drive or Hugging Face link for DLC (.nsp / .zip)'
+        required: false
+        default: ''
+      keys_url:
+        description: 'Google Drive or Hugging Face link for prod.keys'
+        required: true
+      device:
+        description: 'Choose target chip / texture path'
+        type: choice
+        default: 'A16 / A15 (iPhone 14) or older (no-bc)'
+        options:
+          - 'A16 / A15 (iPhone 14) or older (no-bc)'
+          - 'A17 Pro / M3 or newer (Native)'
+      profile_id:
+        description: 'Optional nxnative profile ID override (leave blank for auto-detect)'
+        required: false
+        default: ''
+      mod_title_id:
+        description: 'Title ID for mods/env injection (e.g. 0100DCF013740000)'
+        required: false
+        default: ''
+      performance_preset:
+        description: 'NX2Apple env.txt preset (Handheld + Render Scale for RAM saving)'
+        type: choice
+        default: 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
+        options:
+          - 'Low RAM Saver (Handheld 0.65x 30FPS - Best for iPhone 14 / 4GB-6GB RAM)'
+          - 'Balanced (Handheld 0.85x - Recommended for 6GB-8GB RAM)'
+          - 'Full Quality (Default Docked/Auto - Best for 8GB+ RAM)'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Install Dependencies
+        run: |
+          brew install xcodegen zstd glslang
+          python3 -m pip install --break-system-packages gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+
+      - name: Clone nxnative-nobc
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.event.inputs.device }}" == A16* ]]; then
+            CMD=$(echo "Z2l0IGNsb25lIC1iIG5vLWJjIGh0dHBzOi8vZ2l0aHViLmNvbS9taWFubXVoYW1tYWRzZS9ueG5hdGl2ZS1ub2JjLmdpdCBueG5hdGl2ZQ==" | base64 -d)
+            eval "$CMD"
+          else
+            gh repo clone seedds/nxnative nxnative
+          fi
+
+          python3 -c '
+          import glob, re
+          for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
+              s = open(p).read()
+              s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
+              s = s.replace("sc.reactiveMaskTextureUsage", "0")
+              open(p, "w").write(s)
+          for p in glob.glob("nxnative/**/DmGamepad.m", recursive=True):
+              lines = open(p).readlines()
+              lines = [l for l in lines if "deviceMotionBody" not in l]
+              open(p, "w").writelines(lines)
+          '
+
+      - name: Download Game, Update, DLC & Keys
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p workspace/keys workspace/game
+
+          download_file() {
+            local url="$1"
+            local out_path="$2"
+
+            [ -z "$url" ] && return 0
+
+            if [[ "$url" == *"huggingface.co"* ]]; then
+              # แปลงลิงก์ /blob/ เป็น /resolve/ เพื่อให้ดาวน์โหลดไฟล์จริงแทนหน้าเว็บ HTML
+              url="${url/\/blob\//\/resolve\/}"
+              local auth_args=()
+              if [ -n "$HF_TOKEN" ]; then
+                auth_args=(-H "Authorization: Bearer $HF_TOKEN")
+              fi
+
+              if [ -n "$out_path" ]; then
+                curl -fSL "${auth_args[@]}" "$url" -o "$out_path"
+              else
+                curl -fSL -J -O "${auth_args[@]}" "$url"
+              fi
+            elif [[ "$url" == *"drive.google.com"* ]] || [[ "$url" == *"docs.google.com"* ]]; then
+              if [ -n "$out_path" ]; then
+                gdown --fuzzy "$url" -O "$out_path"
+              else
+                gdown --fuzzy "$url"
+              fi
+            else
+              if [ -n "$out_path" ]; then
+                curl -fSL "$url" -o "$out_path"
+              else
+                curl -fSL -J -O "$url"
+              fi
+            fi
+          }
+
+          download_file "${{ github.event.inputs.keys_url }}" "workspace/keys/prod.keys"
+
+          cd workspace/game
+          download_file "${{ github.event.inputs.game_url }}" ""
+          download_file "${{ github.event.inputs.update_url }}" ""
+          download_file "${{ github.event.inputs.dlc_url }}" ""
+
+          # แตกไฟล์ .zip ทั้งหมดที่ดาวน์โหลดมา
+          for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
+
+          echo "=== Downloaded keys ==="
+          ls -lh ../keys/
+          echo "=== Downloaded game files ==="
+          ls -lh .
+
+      - name: Configure Preset & Build IPA + Split ROM
+        run: |
+          cd nxnative
+          mkdir -p dm/ios/Resources
+          PRESET="${{ github.event.inputs.performance_preset }}"
+          if [[ "$PRESET" == "Low RAM Saver"* ]]; then
+            printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.65\nDM_FPS_LIMIT=30\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
+          elif [[ "$PRESET" == Balanced* ]]; then
+            printf "DM_OPMODE=0\nDM_RENDER_SCALE=0.85\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
+          else
+            printf "DM_OPMODE=1\nDM_RENDER_SCALE=1.0\nDM_PROF_TEX_BC_CPU=1\n" > dm/ios/Resources/env.txt
+          fi
+
+          if [ -n "${{ github.event.inputs.mod_title_id }}" ]; then
+            mkdir -p "mods/${{ github.event.inputs.mod_title_id }}"
+            cp dm/ios/Resources/env.txt "mods/${{ github.event.inputs.mod_title_id }}/env.txt"
+          fi
+
+          EXTRA_ARGS="--allow-other-metal"
+          if python3 scripts/build_ipa_from_nsp.py --help | grep -q -- "--env-file"; then
+            EXTRA_ARGS="$EXTRA_ARGS --env-file dm/ios/Resources/env.txt"
+          fi
+          if [ -n "${{ github.event.inputs.profile_id }}" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS --profile ${{ github.event.inputs.profile_id }}"
+          fi
+
+          python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys $EXTRA_ARGS
+
+          # แยกไฟล์ ROM ออกจากไฟล์ .ipa
+          mkdir -p ../workspace/output/IPA ../workspace/output/ROM
+          IPA_FILE=$(find ../workspace -name "*.ipa" | head -n 1)
+
+          if [ -n "$IPA_FILE" ]; then
+            mkdir -p ../workspace/temp_extract
+            unzip -q "$IPA_FILE" -d ../workspace/temp_extract
+            APP_DIR=$(find ../workspace/temp_extract/Payload -maxdepth 1 -name "*.app" | head -n 1)
+
+            echo "=== Inside .app structure ==="
+            ls -lh "$APP_DIR"
+
+            # ย้ายโฟลเดอร์ข้อมูลเกม (ที่มีขนาดใหญ่กว่า 50MB หรือชื่อ romfs/aoc/game) ออกไปไว้ใน ROM
+            python3 -c '
+            import os, shutil
+            app_dir = "'"$APP_DIR"'"
+            rom_out = "../workspace/output/ROM"
+            keep_dirs = {"_CodeSignature", "Frameworks", "PlugIns", "Base.lproj", "Assets.car"}
+            for item in os.listdir(app_dir):
+                full_path = os.path.join(app_dir, item)
+                if os.path.isdir(full_path) and item not in keep_dirs and not item.endswith(".lproj"):
+                    shutil.move(full_path, os.path.join(rom_out, item))
+                elif os.path.isfile(full_path) and os.path.getsize(full_path) > 50 * 1024 * 1024:
+                    shutil.move(full_path, os.path.join(rom_out, item))
+            '
+
+            # บีบอัดโฟลเดอร์ ROM เป็น Game_ROM.zip (ถ้ามีไฟล์ข้างใน)
+            if [ -n "$(ls -A ../workspace/output/ROM)" ]; then
+              (cd ../workspace/output/ROM && zip -r -0 ../Game_ROM.zip .)
+            else
+              echo "No external ROM folders found" > ../workspace/output/ROM/readme.txt
+              (cd ../workspace/output/ROM && zip -r -0 ../Game_ROM.zip .)
+            fi
+
+            # บีบอัดตัวแอปที่เอา ROM ออกแล้วกลับเป็นไฟล์ .ipa ขนาดเล็ก
+            IPA_NAME=$(basename "$IPA_FILE" .ipa)
+            (cd ../workspace/temp_extract && zip -r -q "../output/IPA/${IPA_NAME}_Lite.ipa" Payload)
+          fi
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 1-IPA-Installer
+          path: workspace/output/IPA/*.ipa
+
+      - name: Upload ROM Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 2-Game-ROM-Folder
+          path: workspace/output/Game_ROM.zip

@@ -63,9 +63,10 @@ jobs:
 
           python3 -c '
           import glob, re
-          for p in glob.glob("nxnative/**/nvn_mtl.m", recursive=True):
+          for p in glob.glob("nxnative/**/*nvn_mtl.m", recursive=True):
               s = open(p).read()
               s = re.sub(r"sc\.[a-zA-Z]*Offset[XY]\s*=[^;]+;", "", s)
+              s = re.sub(r"[^\n;]*outputResolutionMotionVectorsEnabled\s*=[^;]+;", "", s)
               s = s.replace("sc.reactiveMaskTextureUsage", "0")
               open(p, "w").write(s)
           for p in glob.glob("nxnative/**/DmGamepad.m", recursive=True):
@@ -87,7 +88,6 @@ jobs:
             [ -z "$url" ] && return 0
 
             if [[ "$url" == *"huggingface.co"* ]]; then
-              # แปลงลิงก์ /blob/ เป็น /resolve/ เพื่อให้ดาวน์โหลดไฟล์จริงแทนหน้าเว็บ HTML
               url="${url/\/blob\//\/resolve\/}"
               local auth_args=()
               if [ -n "$HF_TOKEN" ]; then
@@ -99,7 +99,7 @@ jobs:
               else
                 curl -fSL -J -O "${auth_args[@]}" "$url"
               fi
-            elif [[ "$url" == *"drive.google.com"* ]] || [[ "$url" == *"docs.google.com"* ]]; then
+            elif [[ "$url" == *"https://google.com"* ]] || [[ "$url" == *"https://google.com"* ]]; then
               if [ -n "$out_path" ]; then
                 gdown --fuzzy "$url" -O "$out_path"
               else
@@ -121,7 +121,6 @@ jobs:
           download_file "${{ github.event.inputs.update_url }}" ""
           download_file "${{ github.event.inputs.dlc_url }}" ""
 
-          # แตกไฟล์ .zip ทั้งหมดที่ดาวน์โหลดมา
           for f in *.zip; do [ -f "$f" ] && unzip -o "$f" && rm "$f" || true; done
 
           echo "=== Downloaded keys ==="
@@ -157,7 +156,6 @@ jobs:
 
           python3 scripts/build_ipa_from_nsp.py ../workspace/game -k ../workspace/keys/prod.keys $EXTRA_ARGS
 
-          # แยกไฟล์ ROM ออกจากไฟล์ .ipa
           mkdir -p ../workspace/output/IPA ../workspace/output/ROM
           IPA_FILE=$(find ../workspace -name "*.ipa" | head -n 1)
 
@@ -169,7 +167,6 @@ jobs:
             echo "=== Inside .app structure ==="
             ls -lh "$APP_DIR"
 
-            # ย้ายโฟลเดอร์ข้อมูลเกม (ที่มีขนาดใหญ่กว่า 50MB หรือชื่อ romfs/aoc/game) ออกไปไว้ใน ROM
             python3 -c '
             import os, shutil
             app_dir = "'"$APP_DIR"'"
@@ -183,7 +180,6 @@ jobs:
                     shutil.move(full_path, os.path.join(rom_out, item))
             '
 
-            # บีบอัดโฟลเดอร์ ROM เป็น Game_ROM.zip (ถ้ามีไฟล์ข้างใน)
             if [ -n "$(ls -A ../workspace/output/ROM)" ]; then
               (cd ../workspace/output/ROM && zip -r -0 ../Game_ROM.zip .)
             else
@@ -191,7 +187,6 @@ jobs:
               (cd ../workspace/output/ROM && zip -r -0 ../Game_ROM.zip .)
             fi
 
-            # บีบอัดตัวแอปที่เอา ROM ออกแล้วกลับเป็นไฟล์ .ipa ขนาดเล็ก
             IPA_NAME=$(basename "$IPA_FILE" .ipa)
             (cd ../workspace/temp_extract && zip -r -q "../output/IPA/${IPA_NAME}_Lite.ipa" Payload)
           fi
@@ -199,11 +194,11 @@ jobs:
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: 1-IPA-Installer
+          name: IPA-Lite
           path: workspace/output/IPA/*.ipa
 
       - name: Upload ROM Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: 2-Game-ROM-Folder
+          name: Game-ROM
           path: workspace/output/Game_ROM.zip
